@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+store/*.db
+store/*.db-wal
+store/*.db-shm
+.DS_Store
