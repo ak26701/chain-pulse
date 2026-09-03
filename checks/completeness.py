@@ -33,10 +33,12 @@ def check_completeness(poll: dict, previous: dict = None) -> dict:
     schema = poll.get("schema_json") or {}
     missing = [f for f in required if schema.get(f) in (None, "NoneType")]
 
-    regressed = False
-    if previous is not None and previous.get("block_number") is not None and poll.get("block_number") is not None:
-        if poll["block_number"] < previous["block_number"]:
-            regressed = True
+    regressed = (
+        previous is not None
+        and previous.get("block_number") is not None
+        and poll.get("block_number") is not None
+        and poll["block_number"] < previous["block_number"]
+    )
 
     problems = []
     if missing:
@@ -60,7 +62,10 @@ def check_completeness(poll: dict, previous: dict = None) -> dict:
         "check_name": "completeness",
         "severity": "ok",
         "rule": rule,
-        "message": f"all {len(required)} required fields present, block #{poll.get('block_number')} sequence intact",
+        "message": (
+            f"all {len(required)} required fields present, "
+            f"block #{poll.get('block_number')} sequence intact"
+        ),
         "value": 0,
         "threshold": 0,
     }

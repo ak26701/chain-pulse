@@ -5,11 +5,11 @@ one don't block the others.
 """
 
 import store.db as db
-from checks.freshness import check_freshness
 from checks.completeness import check_completeness
+from checks.freshness import check_freshness
+from checks.latency import check_latency
 from checks.schema_drift import check_schema_drift
 from checks.volume_anomaly import check_volume_anomaly
-from checks.latency import check_latency
 
 _BASELINE_WINDOW = 30
 

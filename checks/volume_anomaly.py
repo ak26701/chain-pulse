@@ -12,7 +12,6 @@ import config
 
 
 def check_volume_anomaly(poll: dict, history: list) -> dict:
-    chain = poll["chain"]
     window = config.VOLUME_BASELINE_WINDOW
     min_samples = config.VOLUME_MIN_SAMPLES
     warn_z = config.VOLUME_Z_WARN

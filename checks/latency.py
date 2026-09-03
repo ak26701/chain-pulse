@@ -37,7 +37,10 @@ def check_latency(poll: dict, history: list) -> dict:
             "check_name": "latency",
             "severity": "crit",
             "rule": rule,
-            "message": f"no latency recorded, poll failed before responding ({poll.get('error') or 'unknown error'})",
+            "message": (
+                "no latency recorded, poll failed before responding "
+                f"({poll.get('error') or 'unknown error'})"
+            ),
             "value": None,
             "threshold": abs_warn,
         }
@@ -63,7 +66,11 @@ def check_latency(poll: dict, history: list) -> dict:
 
     severity = _worse(abs_severity, rel_severity)
 
-    baseline_note = f", baseline mean={mean:.0f}ms (n={len(baseline_values)})" if mean is not None else " (baseline not yet established)"
+    baseline_note = (
+        f", baseline mean={mean:.0f}ms (n={len(baseline_values)})"
+        if mean is not None
+        else " (baseline not yet established)"
+    )
     return {
         "check_name": "latency",
         "severity": severity,

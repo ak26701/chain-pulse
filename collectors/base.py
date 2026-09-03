@@ -4,7 +4,7 @@ Every chain collector (ethereum.py, solana.py, ...) produces a PollResult so
 that checks/ and store/ never need to know about chain-specific quirks.
 """
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 

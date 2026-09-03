@@ -1,7 +1,10 @@
 .venv/
+venv/
 __pycache__/
 *.pyc
 store/*.db
 store/*.db-wal
 store/*.db-shm
+.pytest_cache/
+.ruff_cache/
 .DS_Store

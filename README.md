@@ -78,6 +78,22 @@ python3 dashboard/server.py
 
 Both processes share `store/chainpulse.db` (SQLite in WAL mode, so concurrent reads/writes across the two processes are safe). Let the poller run for at least an hour before a demo — the dashboard is far more convincing with real trend data (a rolling baseline that's actually been built up, latency history, maybe a genuine incident) than a fresh, empty database.
 
+## Development
+
+```bash
+pip install -r requirements-dev.txt   # runtime deps + pytest + ruff
+
+pytest                                # unit tests
+ruff check .                          # lint
+```
+
+The suite stubs every JSON-RPC call and points the store at a temporary SQLite
+file, so it runs offline in well under a second and never touches
+`store/chainpulse.db`. Both commands run in CI on every push and pull request
+(`.github/workflows/ci.yml`, against Python 3.9/3.11/3.13).
+
+`CONTRIBUTING.md` covers adding a check or a chain.
+
 ## Demo script (~10 minutes)
 
 1. Open the dashboard. Point at the health cards: each source shows a green/yellow/red status derived from the worst of its five checks, plus the specific check breakdown underneath.
