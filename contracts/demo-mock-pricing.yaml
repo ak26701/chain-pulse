@@ -1,0 +1,98 @@
+apiVersion: interlock/v1
+id: demo-mock-pricing
+name: ACME reference price (local mock vendor)
+vendor: tools/mock_source.py
+owner: demo
+tier: standard
+description: >
+  Points at the breakable mock vendor in tools/mock_source.py so the engine can
+  be run, demonstrated, and tested end to end with no network access and no
+  waiting for a real vendor to have a bad day. Flip a fault with
+  `curl "http://127.0.0.1:8099/control?fault=schema_remove"` and watch the
+  assertion fire and the gate close.
+
+source:
+  type: http_json
+  method: GET
+  url: http://127.0.0.1:8099/price
+  timeout_sec: 5
+
+poll:
+  interval_sec: 5
+
+schema_scope: $
+
+metrics:
+  price:
+    path: $.price
+  sequence:
+    path: $.sequence
+  as_of:
+    path: $.as_of
+    format: iso8601
+
+assertions:
+  - id: reachable
+    type: availability
+
+  - id: response_time
+    type: latency
+    warn_ms: 500
+    crit_ms: 2000
+    window: 20
+    min_samples: 5
+
+  - id: fields_present
+    type: required_fields
+    fields:
+      symbol: str
+      price: [int, float]      # a price arriving as "100.23" breaks arithmetic downstream
+      currency: str
+      as_of: str
+      sequence: int
+    severity: crit
+
+  - id: shape_stable
+    type: schema_drift
+    on_removed: crit
+    on_type_change: crit
+    on_added: warn
+
+  - id: quote_fresh
+    type: freshness
+    metric: as_of
+    warn_sec: 30
+    crit_sec: 120
+
+  - id: price_plausible
+    type: range
+    metric: price
+    min: 0.01
+    max: 10000
+    severity: crit
+
+  - id: price_no_jump
+    type: jump
+    metric: price
+    warn_pct: 5
+    crit_pct: 15
+
+  - id: sequence_advances
+    type: monotonic
+    metric: sequence
+    allow_equal: false
+    severity: crit
+
+  - id: price_distribution_normal
+    type: zscore
+    metric: price
+    window: 20
+    min_samples: 8
+    warn_z: 3.0
+    crit_z: 5.0
+
+gate:
+  policy: block_on_crit
+  stale_after_sec: 60
+  on_stale: block
+  assertions: [reachable, fields_present, shape_stable, quote_fresh, price_plausible, price_no_jump, sequence_advances]

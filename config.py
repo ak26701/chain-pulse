@@ -1,64 +1,40 @@
-"""Central configuration for Chain Pulse: RPC endpoints, tracked assets, and check thresholds.
+"""Process-level configuration: where things live and how to reach them.
 
-All thresholds live here so the checks/ modules stay pure logic and the
-rules driving each flag are easy to point to during a demo.
+Thresholds are deliberately absent. Everything about what "healthy" means for
+a source lives in that source's contract under contracts/, where it is
+reviewable, versioned, and hashed into the evidence ledger. A threshold that
+can be changed in a Python constant, outside the contract, is a threshold
+nobody can prove was in force at the time of an incident.
 """
 
 import os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "store", "chainpulse.db")
+DB_PATH = os.environ.get("INTERLOCK_DB", os.path.join(BASE_DIR, "store", "interlock.db"))
+CONTRACTS_DIR = os.environ.get("INTERLOCK_CONTRACTS", os.path.join(BASE_DIR, "contracts"))
 
-# --- RPC endpoints (public, no API key required) ---
-ETH_RPC_URL = "https://ethereum-rpc.publicnode.com"
-SOL_RPC_URL = "https://api.mainnet-beta.solana.com"
+DASHBOARD_HOST = os.environ.get("INTERLOCK_HOST", "127.0.0.1")
+DASHBOARD_PORT = int(os.environ.get("INTERLOCK_PORT", "5050"))
 
 HTTP_TIMEOUT_SEC = 10
 
-# --- Tracked asset: USDC on each chain ---
+# --- Native chain collectors -------------------------------------------------
+# Endpoints and on-chain addresses the hand-written collectors need. These are
+# identifiers, not tunables: changing one points at a different source, which
+# is a contract change, not a config tweak.
+
+ETH_RPC_URL = os.environ.get("INTERLOCK_ETH_RPC", "https://ethereum-rpc.publicnode.com")
+SOL_RPC_URL = os.environ.get("INTERLOCK_SOL_RPC", "https://api.mainnet-beta.solana.com")
+
 USDC_ETH_ADDRESS = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 # keccak256("Transfer(address,address,uint256)")
 USDC_ETH_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+USDC_ETH_DECIMALS = 6
+# How far back to look for transfers on the first poll, before a cursor exists.
+ETH_COLD_START_BLOCKS = 5
+
 USDC_SOL_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-# getSignaturesForAddress caps at 1000/call; page backward via `before` until
-# the `until` cursor is reached or this many pages are exhausted (safety cap
-# so a stale/pruned cursor can't trigger unbounded pagination).
+# getSignaturesForAddress caps at 1000 per call; page backward with `before`
+# until the `until` cursor is reached. Bounded so a stale or pruned cursor
+# cannot turn one poll into unbounded pagination against a public endpoint.
 SOL_SIGNATURES_MAX_PAGES = 10
-
-# --- Poll cadence per chain (seconds) ---
-POLL_INTERVAL_SEC = {
-    "ethereum": 15,
-    "solana": 12,
-}
-
-# --- Freshness thresholds: age = poll_time - chain_reported_block_timestamp ---
-# Ethereum blocks land roughly every ~12s; Solana slots roughly every ~0.4s
-# but blockTime is only updated once per block, so give it more headroom.
-FRESHNESS_WARN_SEC = {
-    "ethereum": 60,
-    "solana": 30,
-}
-FRESHNESS_CRIT_SEC = {
-    "ethereum": 180,
-    "solana": 90,
-}
-
-# --- Completeness: required top-level fields in each collector's raw response ---
-REQUIRED_BLOCK_FIELDS = {
-    "ethereum": ["number", "timestamp", "gasUsed", "gasLimit", "transactions"],
-    "solana": ["blockHeight", "blockTime", "blockhash", "signatures"],
-}
-
-# --- Volume anomaly: rolling z-score baseline over recent successful polls ---
-VOLUME_BASELINE_WINDOW = 20
-VOLUME_MIN_SAMPLES = 5
-VOLUME_Z_WARN = 2.5
-VOLUME_Z_CRIT = 4.0
-
-# --- Latency: adaptive (relative to rolling mean) with an absolute safety net ---
-LATENCY_BASELINE_WINDOW = 20
-LATENCY_MIN_SAMPLES = 5
-LATENCY_ABS_WARN_MS = 2000
-LATENCY_ABS_CRIT_MS = 6000
-LATENCY_REL_WARN_MULT = 3.0
-LATENCY_REL_CRIT_MULT = 6.0

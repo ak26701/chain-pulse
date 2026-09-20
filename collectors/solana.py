@@ -1,52 +1,52 @@
-"""Solana collector: latest finalized slot/block metadata + USDC mint activity
-via the public mainnet-beta JSON-RPC endpoint. No API key required.
+"""Solana mainnet-beta collector.
 
-USDC transfer volume on Solana can't be cheaply summed the way Ethereum's
-Transfer log `data` field allows (SPL `transfer` instructions don't carry
-the mint account), so we track transfer *count* as the volume proxy: the
-number of new transaction signatures referencing the USDC mint account
-since the previous poll, via getSignaturesForAddress.
+Native for two reasons. The first is slot selection: `getSlot` returns the
+tip, but a block for that slot is frequently not retrievable yet, so the
+collector falls back one slot - a response-dependent second call.
+
+The second is USDC activity. Ethereum's Transfer log carries the amount in
+its `data` field, so volume sums straight out of `eth_getLogs`. Solana's SPL
+`transfer` instruction (unlike `transferChecked`) never references the mint
+account, so there is no cheap way to filter by asset and sum amounts without
+indexing every instruction. This collector tracks the count of new signatures
+touching the USDC mint instead - a defensible proxy for "USDC activity this
+interval" that needs no indexer. It is a count, not a volume, and the contract
+names the metric accordingly rather than letting it be mistaken for dollars.
 """
 
-import time
-
-import requests
+import logging
 
 import config
-from collectors.base import PollResult, schema_snapshot
+from collectors.base import JsonRpcClient, RawResult, timed
+
+log = logging.getLogger("interlock.collectors.solana")
 
 
 class SolanaCollector:
-    chain = "solana"
+    name = "solana"
 
-    def __init__(self, rpc_url=None, usdc_mint=None):
-        self.rpc_url = rpc_url or config.SOL_RPC_URL
-        self.usdc_mint = usdc_mint or config.USDC_SOL_MINT
-        self._session = requests.Session()
+    def __init__(self, contract=None, rpc_url=None, session=None):
+        source = (contract.source if contract else {}) or {}
+        self.rpc = JsonRpcClient(
+            rpc_url or source.get("url") or config.SOL_RPC_URL,
+            timeout_sec=float(source.get("timeout_sec", config.HTTP_TIMEOUT_SEC)),
+            session=session,
+        )
+        self.usdc_mint = source.get("usdc_mint", config.USDC_SOL_MINT)
         self._last_signature = None
 
-    def _rpc(self, method: str, params: list):
-        payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        resp = self._session.post(self.rpc_url, json=payload, timeout=config.HTTP_TIMEOUT_SEC)
-        resp.raise_for_status()
-        body = resp.json()
-        if "error" in body:
-            raise RuntimeError(f"{method} RPC error: {body['error']}")
-        return body["result"]
+    def _usdc_signature_count(self) -> int:
+        """New signatures touching the USDC mint since the last observation.
 
-    def _count_signatures_since_last_poll(self) -> int:
-        """True count of USDC-mint signatures since the last poll, paginating
-        past getSignaturesForAddress's 1000-per-call cap via `before` cursors.
-
-        Bounded by SOL_SIGNATURES_MAX_PAGES so a stale/pruned `until` cursor
-        can't trigger unbounded pagination against a public endpoint. A
-        mid-pagination failure returns whatever was accumulated so far rather
-        than discarding the whole poll's count.
+        Pages backward with `before` cursors past the 1000-per-call cap, up to
+        a bounded number of pages. A mid-pagination failure returns what was
+        accumulated rather than discarding the interval - a partial count is a
+        usable, if low, data point; a null is not.
         """
         until = self._last_signature
         before = None
         total = 0
-        newest_signature = None
+        newest = None
 
         for _ in range(config.SOL_SIGNATURES_MAX_PAGES):
             params = {"limit": 1000}
@@ -55,77 +55,65 @@ class SolanaCollector:
             if before:
                 params["before"] = before
             try:
-                sigs = self._rpc("getSignaturesForAddress", [self.usdc_mint, params])
-            except Exception:
+                signatures = self.rpc.call("getSignaturesForAddress", [self.usdc_mint, params])
+            except Exception as e:
+                log.warning("[solana] getSignaturesForAddress page failed: %s", e)
                 break
-            if not sigs:
+            if not signatures:
                 break
-            if newest_signature is None:
-                newest_signature = sigs[0]["signature"]
-            total += len(sigs)
-            if len(sigs) < 1000:
+            if newest is None:
+                newest = signatures[0]["signature"]
+            total += len(signatures)
+            if len(signatures) < 1000:
                 break
-            before = sigs[-1]["signature"]
+            before = signatures[-1]["signature"]
 
-        if newest_signature:
-            self._last_signature = newest_signature
+        if newest:
+            self._last_signature = newest
         return total
 
-    def poll(self) -> PollResult:
-        start = time.time()
-        try:
-            slot = self._rpc("getSlot", [])
-        except Exception as e:
-            return PollResult(
-                chain=self.chain,
-                ts=time.time(),
-                success=False,
-                error=str(e),
-                latency_ms=(time.time() - start) * 1000,
-            )
-
-        block = None
-        block_slot = slot
-        for candidate in (slot, slot - 1):
+    def fetch(self) -> RawResult:
+        with timed() as clock:
             try:
-                block = self._rpc(
-                    "getBlock",
-                    [candidate, {"transactionDetails": "signatures", "maxSupportedTransactionVersion": 0}],
+                slot = self.rpc.call("getSlot", [])
+            except Exception as e:
+                return RawResult(
+                    success=False, error=f"{type(e).__name__}: {e}", latency_ms=clock.elapsed_ms()
                 )
-                block_slot = candidate
+
+            block, block_slot, last_error = None, None, None
+            for candidate in (slot, slot - 1):
+                try:
+                    block = self.rpc.call("getBlock", [candidate, {
+                        "transactionDetails": "signatures",
+                        "maxSupportedTransactionVersion": 0,
+                        "rewards": False,
+                    }])
+                except Exception as e:
+                    last_error = e
+                    continue
                 if block is not None:
+                    block_slot = candidate
                     break
-            except Exception:
-                continue
 
-        if block is None:
-            return PollResult(
-                chain=self.chain,
-                ts=time.time(),
-                success=False,
-                error=f"getBlock unavailable for slot {slot} (and {slot - 1})",
-                latency_ms=(time.time() - start) * 1000,
-                block_number=slot,
-            )
+            if block is None:
+                return RawResult(
+                    success=False,
+                    error=(
+                        f"no block retrievable at slot {slot} or {slot - 1}"
+                        + (f": {last_error}" if last_error else "")
+                    ),
+                    latency_ms=clock.elapsed_ms(),
+                )
 
-        tx_count = len(block.get("signatures", []))
+            usdc = {"signature_count": None}
+            try:
+                usdc["signature_count"] = self._usdc_signature_count()
+            except Exception as e:
+                log.warning("[solana] USDC signature count unavailable: %s", e)
 
-        transfer_count = None
-        try:
-            transfer_count = self._count_signatures_since_last_poll()
-        except Exception:
-            pass
-
-        return PollResult(
-            chain=self.chain,
-            ts=time.time(),
+        return RawResult(
             success=True,
-            latency_ms=(time.time() - start) * 1000,
-            block_number=block_slot,
-            block_timestamp=block.get("blockTime"),
-            tx_count=tx_count,
-            fee_metric=None,
-            transfer_count=transfer_count,
-            transfer_volume=None,
-            schema_json=schema_snapshot(block),
+            document={"block": block, "slot": block_slot, "usdc": usdc},
+            latency_ms=clock.ms,
         )

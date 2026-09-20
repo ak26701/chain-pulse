@@ -1,0 +1,104 @@
+apiVersion: interlock/v1
+id: ecb-fx-reference-rates
+name: ECB euro foreign exchange reference rates
+vendor: frankfurter.dev
+owner: pricing-platform
+tier: critical
+description: >
+  An ordinary third-party pricing dependency, onboarded with no code at all -
+  this file is the entire integration. It is here to make the general case
+  concrete: the engine has no idea this is foreign exchange, and the same
+  twenty lines work for a rates feed, a KYC vendor, or a partner's inventory
+  API. The chain feeds are the hard case; this is the common one.
+
+source:
+  type: http_json
+  method: GET
+  url: https://api.frankfurter.dev/v1/latest?base=USD&symbols=EUR,GBP,JPY
+  timeout_sec: 10
+
+poll:
+  interval_sec: 300
+
+schema_scope: $
+
+metrics:
+  eur:
+    path: $.rates.EUR
+  gbp:
+    path: $.rates.GBP
+  jpy:
+    path: $.rates.JPY
+  quote_date:
+    path: $.date
+    format: date
+
+assertions:
+  - id: reachable
+    type: availability
+
+  - id: response_time
+    type: latency
+    warn_ms: 1500
+    crit_ms: 5000
+    window: 20
+    min_samples: 5
+
+  - id: envelope_fields_present
+    type: required_fields
+    fields:
+      base: str
+      date: str
+      rates: dict
+    severity: crit
+
+  - id: envelope_shape_stable
+    type: schema_drift
+    on_removed: crit
+    on_type_change: crit
+    on_added: warn
+
+  - id: quote_not_stale
+    type: freshness
+    metric: quote_date
+    # The ECB publishes once per working day around 16:00 CET, so the quote is
+    # legitimately a day old most of the time and three days old over a long
+    # weekend. These bounds catch a feed that stopped updating, not the normal
+    # publication rhythm - the classic false-positive trap on a daily feed.
+    warn_sec: 302400    # 3.5 days
+    crit_sec: 604800    # 7 days
+
+  - id: eur_plausible
+    type: range
+    metric: eur
+    min: 0.5
+    max: 2.0
+    severity: crit
+    description: >
+      A unit-error tripwire. EUR/USD has never been outside this band; a value
+      that is means the feed changed base currency, changed scale, or started
+      returning something else entirely.
+
+  - id: eur_no_sudden_jump
+    type: jump
+    metric: eur
+    warn_pct: 2.0
+    crit_pct: 5.0
+    description: >
+      A 5% move in a major pair between two polls is a data error far more
+      often than it is a market event - and on the rare occasion it is a real
+      market event, stopping to look is still the right call.
+
+  - id: eur_distribution_normal
+    type: zscore
+    metric: eur
+    window: 30
+    min_samples: 10
+    warn_z: 3.0
+    crit_z: 5.0
+
+gate:
+  policy: block_on_crit
+  stale_after_sec: 1800
+  on_stale: block
+  assertions: [reachable, envelope_fields_present, envelope_shape_stable, quote_not_stale, eur_plausible, eur_no_sudden_jump]

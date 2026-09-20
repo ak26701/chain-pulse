@@ -1,0 +1,87 @@
+apiVersion: interlock/v1
+id: solana-mainnet-usdc
+name: Solana mainnet-beta block feed and USDC mint activity
+vendor: solana.com public RPC
+owner: settlement-platform
+tier: important
+description: >
+  Slot progression and USDC mint activity from the public mainnet-beta RPC.
+  Held to a tighter freshness bound than Ethereum because slots land in under
+  a second, so a lagging node shows up far sooner.
+
+source:
+  type: native:solana
+
+poll:
+  interval_sec: 12
+
+schema_scope: $.block
+
+metrics:
+  slot:
+    path: $.slot
+  block_height:
+    path: $.block.blockHeight
+  block_time:
+    path: $.block.blockTime
+    format: epoch_s
+  tx_count:
+    path: $.block.signatures
+    format: count
+  usdc_signature_count:
+    path: $.usdc.signature_count
+
+assertions:
+  - id: reachable
+    type: availability
+
+  - id: response_time
+    type: latency
+    warn_ms: 2500
+    crit_ms: 8000
+    window: 20
+    min_samples: 5
+    description: >
+      Looser than Ethereum's bound: this collector pages signatures, so a busy
+      interval legitimately costs more round trips.
+
+  - id: block_fields_present
+    type: required_fields
+    fields:
+      blockHeight: int
+      blockTime: int
+      blockhash: str
+      signatures: list
+    severity: crit
+
+  - id: block_shape_stable
+    type: schema_drift
+    on_removed: crit
+    on_type_change: crit
+    on_added: warn
+
+  - id: chain_tip_fresh
+    type: freshness
+    metric: block_time
+    warn_sec: 30
+    crit_sec: 90
+
+  - id: slot_advances
+    type: monotonic
+    metric: slot
+    allow_equal: true
+    severity: crit
+
+  - id: usdc_activity_normal
+    type: zscore
+    metric: usdc_signature_count
+    window: 20
+    min_samples: 5
+    warn_z: 2.5
+    crit_z: 4.0
+
+gate:
+  policy: block_on_crit
+  stale_after_sec: 90
+  on_stale: block
+  assertions: [reachable, block_fields_present, block_shape_stable, chain_tip_fresh, slot_advances]

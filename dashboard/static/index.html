@@ -3,11 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chain Pulse — Onchain Data Observability</title>
+<title>Interlock — Data Contract Control Plane</title>
 <style>
   :root {
     color-scheme: light;
     --surface-1:      #fcfcfb;
+    --surface-2:      #f4f4f1;
     --page:           #f9f9f7;
     --text-primary:   #0b0b0b;
     --text-secondary: #52514e;
@@ -16,17 +17,24 @@
     --baseline:       #c3c2b7;
     --border:         rgba(11,11,11,0.10);
     --series-1:       #2a78d6;
-    --good:           #0ca30c;
-    --warning:        #fab219;
+    /* Status colours are chosen per mode against that mode's surface, not
+       flipped. The light-mode amber is darkened to #a06800 (4.57:1) because
+       the bright one reads at 1.79:1 on a near-white surface — legible as a
+       glow, useless as a signal. */
+    --good:           #0a7d0a;
+    --warning:        #a06800;
     --critical:       #d03b3b;
-    --good-bg:        rgba(12,163,12,0.10);
-    --warning-bg:     rgba(250,178,25,0.14);
+    --good-bg:        rgba(10,125,10,0.10);
+    --warning-bg:     rgba(160,104,0,0.12);
     --critical-bg:    rgba(208,59,59,0.10);
+    --unknown:        #898781;
+    --unknown-bg:     rgba(137,135,129,0.14);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --surface-1:      #1a1a19;
+      --surface-2:      #232322;
       --page:           #0d0d0d;
       --text-primary:   #ffffff;
       --text-secondary: #c3c2b7;
@@ -41,6 +49,8 @@
       --good-bg:        rgba(12,163,12,0.16);
       --warning-bg:     rgba(250,178,25,0.16);
       --critical-bg:    rgba(230,103,103,0.16);
+      --unknown:        #898781;
+      --unknown-bg:     rgba(137,135,129,0.18);
     }
   }
 
@@ -50,337 +60,615 @@
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     background: var(--page);
     color: var(--text-primary);
+    font-size: 14px;
   }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 32px 20px 80px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 16px 80px; }
 
   header h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
-  header p { margin: 0 0 28px; color: var(--text-secondary); font-size: 14px; max-width: 640px; }
+  header p { margin: 0; color: var(--text-secondary); font-size: 14px; max-width: 680px; }
 
   h2.section-title {
-    font-size: 13px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
-    margin: 36px 0 12px;
+    font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em;
+    color: var(--text-muted); margin: 36px 0 12px; font-weight: 600;
   }
 
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  /* --- ledger strip --- */
+  .ledger-strip {
+    margin-top: 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 16px; font-size: 12px;
+  }
+  .ledger-strip .lead { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .ledger-strip .claim { color: var(--text-secondary); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* --- source cards --- */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
   .card {
-    background: var(--surface-1);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 18px 20px;
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 10px; padding: 16px 18px; min-width: 0;
   }
-  .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
-  .card-head .name { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-  .card-meta { font-size: 12px; color: var(--text-muted); margin-bottom: 14px; }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .card-head .name { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .card-head .name span.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-meta { font-size: 12px; color: var(--text-muted); margin: 6px 0 12px; }
+  .card-meta .sep { opacity: 0.5; padding: 0 5px; }
 
-  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
   .dot.ok { background: var(--good); }
   .dot.warn { background: var(--warning); }
   .dot.crit { background: var(--critical); }
+  .dot.unknown { background: var(--unknown); }
 
-  .status-pill {
-    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 20px;
-    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  .pill {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em; padding: 3px 8px;
+    border-radius: 20px; white-space: nowrap; flex: none;
   }
-  .status-pill.ok { background: var(--good-bg); color: var(--good); }
-  .status-pill.warn { background: var(--warning-bg); color: #8a5a00; }
-  .status-pill.crit { background: var(--critical-bg); color: var(--critical); }
-  @media (prefers-color-scheme: dark) {
-    .status-pill.warn { color: var(--warning); }
-  }
+  .pill.ok { background: var(--good-bg); color: var(--good); }
+  .pill.warn { background: var(--warning-bg); color: var(--warning); }
+  .pill.crit { background: var(--critical-bg); color: var(--critical); }
+  .pill.unknown { background: var(--unknown-bg); color: var(--unknown); }
 
-  .check-row {
-    display: flex; align-items: baseline; justify-content: space-between;
-    gap: 12px; padding: 8px 0; border-top: 1px solid var(--gridline);
-    font-size: 13px;
+  .gate-banner {
+    border-radius: 8px; padding: 9px 11px; margin-bottom: 12px; font-size: 12px;
+    display: flex; gap: 9px; align-items: flex-start;
   }
-  .check-row .label { color: var(--text-secondary); font-weight: 500; flex: none; width: 110px; }
-  .check-row .msg { color: var(--text-muted); font-size: 12px; text-align: right; flex: 1; }
+  .gate-banner.open { background: var(--good-bg); color: var(--good); }
+  .gate-banner.closed { background: var(--critical-bg); color: var(--critical); }
+  .gate-banner.unknown { background: var(--unknown-bg); color: var(--unknown); }
+  .gate-banner .gate-body { min-width: 0; }
+  .gate-banner strong { display: block; margin-bottom: 2px; }
+  .gate-banner ul { margin: 3px 0 0; padding-left: 16px; color: var(--text-secondary); }
+  .gate-banner li { margin: 1px 0; overflow-wrap: anywhere; }
 
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th {
-    text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
-    color: var(--text-muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--baseline);
+  .assertion {
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 10px;
+    padding: 8px 0; border-top: 1px solid var(--gridline); align-items: baseline;
   }
-  td { padding: 9px 10px; border-bottom: 1px solid var(--gridline); vertical-align: top; }
-  tr:last-child td { border-bottom: none; }
-  .incidents-wrap {
-    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
-    overflow: hidden; overflow-x: auto;
+  .assertion .id { font-weight: 500; color: var(--text-secondary); font-size: 13px; }
+  .assertion .id .gated {
+    font-size: 9px; font-weight: 700; letter-spacing: 0.05em; color: var(--text-muted);
+    border: 1px solid var(--baseline); border-radius: 3px; padding: 0 3px; margin-left: 6px;
+    vertical-align: 1px;
   }
-  .rule-text { color: var(--text-muted); font-size: 11px; display: block; margin-top: 2px; }
-  .empty-state { padding: 24px; text-align: center; color: var(--text-muted); font-size: 13px; }
+  .assertion .msg {
+    grid-column: 1 / -1; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere;
+  }
+  /* Vendor error strings run to several hundred characters. Clamping keeps a
+     card scannable; the full text stays available on hover and in the ledger. */
+  .clamp {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .assertion.is-unknown .id, .assertion.is-unknown .msg { color: var(--text-muted); }
 
-  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
-  .chart-card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
-  .chart-card .chart-title { font-size: 13px; font-weight: 600; margin-bottom: 2px; }
-  .chart-card .chart-sub { font-size: 11px; color: var(--text-muted); margin-bottom: 8px; }
-  svg.spark { width: 100%; height: 100px; display: block; overflow: visible; }
-  .spark-line { fill: none; stroke: var(--series-1); stroke-width: 2; }
+  details.rules { margin-top: 12px; }
+  details.rules summary {
+    cursor: pointer; font-size: 12px; color: var(--text-secondary);
+    padding: 6px 0; list-style-position: inside;
+  }
+  details.rules .rule-line {
+    font-size: 11px; color: var(--text-muted); padding: 5px 0 5px 10px;
+    border-left: 2px solid var(--gridline); margin: 5px 0; overflow-wrap: anywhere;
+  }
+  details.rules .rule-line b { color: var(--text-secondary); font-weight: 600; }
+
+  /* --- charts --- */
+  .chart-group { margin-bottom: 26px; }
+  .chart-group h3 {
+    font-size: 13px; font-weight: 600; margin: 0 0 3px; display: flex; align-items: center; gap: 8px;
+  }
+  .chart-group .group-sub { font-size: 11px; color: var(--text-muted); margin-bottom: 10px; }
+  /* auto-fill, not auto-fit: a source with a single chart gets a normal-sized
+     card and empty tracks, rather than one sparkline stretched across the page. */
+  .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+  .chart-card {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; min-width: 0;
+  }
+  .chart-card .chart-title { font-size: 13px; font-weight: 600; }
+  .chart-card .chart-sub { font-size: 11px; color: var(--text-muted); margin-bottom: 2px; }
+  .chart-card .chart-latest {
+    font-size: 20px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  svg.spark { width: 100%; height: 88px; display: block; overflow: visible; }
+  .spark-line { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; }
   .spark-crosshair { stroke: var(--baseline); stroke-width: 1; }
-  .spark-dot { fill: var(--series-1); }
+  .spark-dot { fill: var(--series-1); stroke: var(--surface-1); stroke-width: 2; }
   .spark-tooltip {
     position: absolute; pointer-events: none; background: var(--surface-1);
     border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
     font-size: 11px; color: var(--text-primary); white-space: nowrap;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.12); display: none;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.14); display: none; transform: translateX(-50%);
+    font-variant-numeric: tabular-nums; z-index: 2;
   }
   .chart-wrap { position: relative; }
 
-  footer { margin-top: 48px; color: var(--text-muted); font-size: 12px; text-align: center; }
+  /* --- incidents --- */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--text-muted); font-weight: 600; padding: 9px 10px;
+    border-bottom: 1px solid var(--baseline); white-space: nowrap;
+  }
+  td { padding: 9px 10px; border-bottom: 1px solid var(--gridline); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  .panel {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 10px; overflow: hidden; overflow-x: auto;
+  }
+  .rule-text { color: var(--text-muted); font-size: 11px; display: block; margin-top: 3px; }
+  .empty-state { padding: 22px; text-align: center; color: var(--text-muted); font-size: 13px; }
+
+  footer { margin-top: 44px; color: var(--text-muted); font-size: 12px; text-align: center; }
+  .stale-note { color: var(--warning); font-weight: 600; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>Chain Pulse</h1>
-    <p>A data observability layer for onchain feeds — freshness, completeness, schema drift, volume anomaly, and latency checks running continuously against live public Ethereum and Solana endpoints.</p>
+    <h1>Interlock</h1>
+    <p>
+      Continuous verification of data this system depends on but does not control.
+      Every source is governed by a declared contract; every verdict is committed to a
+      hash-linked ledger; every gated failure stops the data reaching consumers.
+    </p>
   </header>
 
-  <h2 class="section-title">Source Health</h2>
-  <div class="cards" id="health-cards"><div class="empty-state">Loading…</div></div>
+  <div class="ledger-strip" id="ledger-strip">
+    <span class="lead">Evidence ledger</span>
+    <span class="claim">checking…</span>
+  </div>
+
+  <h2 class="section-title">Sources</h2>
+  <div class="cards" id="source-cards"><div class="empty-state">Loading…</div></div>
 
   <h2 class="section-title">Trends</h2>
-  <div class="charts" id="charts"></div>
+  <div id="charts"><div class="empty-state">Loading…</div></div>
 
-  <h2 class="section-title">Incident Timeline</h2>
-  <div class="incidents-wrap">
+  <h2 class="section-title">Flagged assertions</h2>
+  <div class="panel">
     <table>
       <thead>
-        <tr><th style="width:90px">Time</th><th style="width:90px">Chain</th><th style="width:130px">Check</th><th style="width:70px">Severity</th><th>Details</th></tr>
+        <tr>
+          <th style="width:82px">Time</th>
+          <th style="width:170px">Source</th>
+          <th style="width:160px">Assertion</th>
+          <th style="width:64px">Level</th>
+          <th>What fired, and the rule that fired it</th>
+        </tr>
       </thead>
       <tbody id="incidents-body"><tr><td colspan="5" class="empty-state">Loading…</td></tr></tbody>
     </table>
   </div>
 
-  <footer>Chain Pulse — refreshes every 5s · polling public RPC endpoints, no API keys</footer>
+  <footer>Interlock — health refreshes every 5s, ledger verification every 30s</footer>
 </div>
 
 <script>
-const CHECK_LABELS = {
-  freshness: "Freshness",
-  completeness: "Completeness",
-  schema_drift: "Schema drift",
-  volume_anomaly: "Volume anomaly",
-  latency: "Latency",
-};
-const CHECK_ORDER = ["freshness", "completeness", "schema_drift", "volume_anomaly", "latency"];
+"use strict";
+
+const REFRESH_MS = 5000;
+const VERIFY_EVERY = 6;          // ledger verification is a full chain walk
+const TIMESTAMP_FORMATS = new Set(["epoch_s", "epoch_ms", "iso8601", "date"]);
+
+const contractCache = new Map();
+let tick = 0;
+
+// --- helpers -----------------------------------------------------------------
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 function fmtTime(ts) {
   if (!ts) return "—";
-  const d = new Date(ts * 1000);
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return new Date(ts * 1000).toLocaleTimeString([], {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
 }
+
 function fmtAgo(ts) {
-  if (!ts) return "no data yet";
+  if (!ts) return "never";
   const secs = Math.max(0, Math.round(Date.now() / 1000 - ts));
   if (secs < 60) return `${secs}s ago`;
-  return `${Math.round(secs / 60)}m ago`;
+  if (secs < 3600) return `${Math.round(secs / 60)}m ago`;
+  return `${Math.round(secs / 3600)}h ago`;
+}
+
+function fmtNumber(value) {
+  if (value === null || value === undefined) return "—";
+  const abs = Math.abs(value);
+  if (Number.isInteger(value) && abs < 1e15) return value.toLocaleString();
+  if (abs >= 1000) return value.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  if (abs >= 1) return value.toFixed(3).replace(/\.?0+$/, "");
+  return value.toPrecision(4);
 }
 
 async function fetchJSON(url) {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} -> ${res.status}`);
+  // The gate deliberately answers 409 when it blocks; that is a verdict, not a failure.
+  if (!res.ok && res.status !== 409) throw new Error(`${url} -> ${res.status}`);
   return res.json();
 }
 
-function renderHealth(health) {
-  const container = document.getElementById("health-cards");
-  const chains = Object.keys(health).sort();
-  if (chains.length === 0) {
-    container.innerHTML = '<div class="empty-state">No polls recorded yet. Start main.py to begin collecting data.</div>';
+async function getContract(sourceId) {
+  if (!contractCache.has(sourceId)) {
+    contractCache.set(sourceId, await fetchJSON(`/api/contracts/${encodeURIComponent(sourceId)}`));
+  }
+  return contractCache.get(sourceId);
+}
+
+// --- ledger ------------------------------------------------------------------
+
+function renderLedger(v) {
+  const strip = document.getElementById("ledger-strip");
+  strip.replaceChildren();
+
+  const severity = v.valid ? "ok" : "crit";
+  const lead = el("span", "lead");
+  lead.appendChild(el("span", `dot ${severity}`));
+  lead.appendChild(el("span", null, "Evidence ledger"));
+  strip.appendChild(lead);
+
+  strip.appendChild(el("span", `pill ${severity}`, v.valid ? "INTACT" : "BROKEN"));
+  strip.appendChild(el("span", "claim", v.valid ? v.claim : `${v.reason}`));
+
+  if (v.tip_seq) {
+    const tip = el("span", "claim");
+    tip.appendChild(el("span", null, `${v.tip_seq.toLocaleString()} entries · tip `));
+    tip.appendChild(el("span", "mono", v.tip_hash.slice(0, 16)));
+    strip.appendChild(tip);
+  }
+}
+
+// --- source cards ------------------------------------------------------------
+
+function renderGateBanner(source) {
+  const gate = source.gate;
+  const state = gate.allow ? "open" : (source.verdict === "unknown" ? "unknown" : "closed");
+  const banner = el("div", `gate-banner ${state}`);
+  banner.appendChild(el("span", `dot ${gate.allow ? "ok" : (state === "unknown" ? "unknown" : "crit")}`));
+
+  const body = el("div", "gate-body");
+  body.appendChild(el("strong", null,
+    gate.allow ? "Gate open — consumers may use this data"
+               : "Gate closed — consumers are blocked from using this data"));
+
+  const policy = el("span", null,
+    `policy ${gate.policy}` + (gate.stale ? `, and the last verdict is stale` : ""));
+  policy.style.color = "var(--text-secondary)";
+  body.appendChild(policy);
+
+  if (gate.reasons && gate.reasons.length) {
+    const list = el("ul");
+    gate.reasons.forEach((reason) => {
+      const item = el("li", "clamp", reason);
+      item.title = reason;
+      list.appendChild(item);
+    });
+    body.appendChild(list);
+  }
+  banner.appendChild(body);
+  return banner;
+}
+
+function renderSourceCard(source) {
+  const card = el("div", "card");
+
+  const head = el("div", "card-head");
+  const name = el("div", "name");
+  name.appendChild(el("span", `dot ${source.verdict}`));
+  name.appendChild(el("span", "label", source.name || source.id));
+  head.appendChild(name);
+  head.appendChild(el("span", `pill ${source.verdict}`, source.verdict.toUpperCase()));
+  card.appendChild(head);
+
+  const meta = el("div", "card-meta");
+  const bits = [
+    source.id,
+    source.tier,
+    source.vendor ? `via ${source.vendor}` : null,
+    `every ${source.poll_interval_sec}s`,
+    `seen ${fmtAgo(source.last_observed_at)}`,
+  ].filter(Boolean);
+  bits.forEach((bit, i) => {
+    if (i) meta.appendChild(el("span", "sep", "·"));
+    meta.appendChild(el("span", null, bit));
+  });
+  card.appendChild(meta);
+
+  card.appendChild(renderGateBanner(source));
+
+  source.assertions.forEach((a) => {
+    const unknown = a.severity === "unknown";
+    const row = el("div", `assertion${unknown ? " is-unknown" : ""}`);
+    const id = el("div", "id");
+    id.appendChild(el("span", null, a.id));
+    if (a.gated) id.appendChild(el("span", "gated", "GATED"));
+    row.appendChild(id);
+    row.appendChild(el("span", `pill ${a.severity}`, unknown ? "—" : a.severity.toUpperCase()));
+
+    // When a request fails, every other assertion reports the same long error.
+    // Printing it eight times buries the one row that matters, so the detail
+    // stays on the availability row and the rest just say they stood aside.
+    const msg = el("div", "msg clamp", unknown ? "not evaluated this cycle" : a.message);
+    msg.title = a.message;
+    row.appendChild(msg);
+    card.appendChild(row);
+  });
+
+  const rules = el("details", "rules");
+  rules.appendChild(el("summary", null, "The rules being enforced"));
+  source.assertions.forEach((a) => {
+    if (!a.rule) return;
+    const line = el("div", "rule-line");
+    const label = el("b", null, `${a.id} `);
+    line.appendChild(label);
+    line.appendChild(el("span", null, a.rule));
+    rules.appendChild(line);
+  });
+  card.appendChild(rules);
+
+  return card;
+}
+
+function renderSources(sources) {
+  const container = document.getElementById("source-cards");
+  container.replaceChildren();
+  if (!sources.length) {
+    container.appendChild(el("div", "empty-state",
+      "No contracts loaded. Add a YAML file under contracts/ and start main.py."));
     return;
   }
-  container.innerHTML = "";
-  for (const chain of chains) {
-    const c = health[chain];
-    const card = document.createElement("div");
-    card.className = "card";
-    let checksHTML = "";
-    for (const name of CHECK_ORDER) {
-      const chk = c.checks[name];
-      if (!chk) continue;
-      checksHTML += `
-        <div class="check-row">
-          <span class="label">${CHECK_LABELS[name] || name}</span>
-          <span class="msg">
-            <span class="status-pill ${chk.severity}">${chk.severity.toUpperCase()}</span>
-            <span class="rule-text">${escapeHTML(chk.message)}</span>
-          </span>
-        </div>`;
-    }
-    card.innerHTML = `
-      <div class="card-head">
-        <span class="name"><span class="dot ${c.overall_severity}"></span>${chain[0].toUpperCase() + chain.slice(1)}</span>
-        <span class="status-pill ${c.overall_severity}">${c.overall_light.toUpperCase()}</span>
-      </div>
-      <div class="card-meta">block #${c.last_block_number ?? "—"} · last poll ${fmtAgo(c.last_poll_ts)}</div>
-      ${checksHTML}
-    `;
-    container.appendChild(card);
-  }
+  sources.forEach((source) => container.appendChild(renderSourceCard(source)));
 }
 
-function escapeHTML(s) {
-  const div = document.createElement("div");
-  div.textContent = s ?? "";
-  return div.innerHTML;
-}
+// --- charts ------------------------------------------------------------------
 
-function renderIncidents(rows) {
-  const tbody = document.getElementById("incidents-body");
-  if (!rows || rows.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No incidents flagged yet — all checks passing.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(r => `
-    <tr>
-      <td>${fmtTime(r.ts)}</td>
-      <td>${r.chain}</td>
-      <td>${CHECK_LABELS[r.check_name] || r.check_name}</td>
-      <td><span class="status-pill ${r.severity}">${r.severity.toUpperCase()}</span></td>
-      <td>${escapeHTML(r.message)}<span class="rule-text">${escapeHTML(r.rule)}</span></td>
-    </tr>
-  `).join("");
-}
+function drawSparkline(svg, tooltip, rows, key, format) {
+  const width = svg.clientWidth || 300;
+  const height = 88;
+  const pad = 12;
+  svg.replaceChildren();
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const ns = "http://www.w3.org/2000/svg";
 
-function drawSparkline(svg, tooltip, points, valueKey, fmtValue) {
-  const w = svg.clientWidth || 300;
-  const h = 100;
-  const pad = 14;
-  svg.innerHTML = "";
-  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-
-  const vals = points.map(p => p[valueKey]).filter(v => v !== null && v !== undefined);
-  if (vals.length < 2) {
-    const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    text.setAttribute("x", w / 2);
-    text.setAttribute("y", h / 2);
+  const points = rows.filter((r) => r[key] !== null && r[key] !== undefined);
+  if (points.length < 2) {
+    const text = document.createElementNS(ns, "text");
+    text.setAttribute("x", width / 2);
+    text.setAttribute("y", height / 2);
     text.setAttribute("text-anchor", "middle");
     text.setAttribute("fill", "var(--text-muted)");
     text.setAttribute("font-size", "12");
-    text.textContent = "collecting data…";
+    text.textContent = "collecting…";
     svg.appendChild(text);
     return;
   }
 
-  const min = Math.min(...vals);
-  const max = Math.max(...vals);
-  const range = max - min || 1;
-  const usablePoints = points.filter(p => p[valueKey] !== null && p[valueKey] !== undefined);
+  const values = points.map((p) => p[key]);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = (max - min) || 1;
+  const xy = points.map((p, i) => [
+    pad + (i / (points.length - 1)) * (width - 2 * pad),
+    height - pad - ((p[key] - min) / span) * (height - 2 * pad),
+    p,
+  ]);
 
-  const xy = usablePoints.map((p, i) => {
-    const x = pad + (i / (usablePoints.length - 1)) * (w - 2 * pad);
-    const y = h - pad - ((p[valueKey] - min) / range) * (h - 2 * pad);
-    return [x, y, p];
-  });
-
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  const path = document.createElementNS(ns, "path");
   path.setAttribute("class", "spark-line");
-  path.setAttribute("d", xy.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+  path.setAttribute("d", xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
   svg.appendChild(path);
 
-  const lastDot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  const [lx, ly] = xy[xy.length - 1];
-  lastDot.setAttribute("cx", lx);
-  lastDot.setAttribute("cy", ly);
-  lastDot.setAttribute("r", 3);
-  lastDot.setAttribute("class", "spark-dot");
-  svg.appendChild(lastDot);
+  const last = xy[xy.length - 1];
+  const dot = document.createElementNS(ns, "circle");
+  dot.setAttribute("cx", last[0]);
+  dot.setAttribute("cy", last[1]);
+  dot.setAttribute("r", 4);
+  dot.setAttribute("class", "spark-dot");
+  svg.appendChild(dot);
 
-  const hitLayer = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-  hitLayer.setAttribute("x", 0);
-  hitLayer.setAttribute("y", 0);
-  hitLayer.setAttribute("width", w);
-  hitLayer.setAttribute("height", h);
-  hitLayer.setAttribute("fill", "transparent");
-  svg.appendChild(hitLayer);
-
-  const crosshair = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  const crosshair = document.createElementNS(ns, "line");
   crosshair.setAttribute("class", "spark-crosshair");
   crosshair.setAttribute("y1", 0);
-  crosshair.setAttribute("y2", h);
+  crosshair.setAttribute("y2", height);
   crosshair.style.display = "none";
   svg.appendChild(crosshair);
 
-  svg.parentElement.onmousemove = (evt) => {
+  const hover = document.createElementNS(ns, "circle");
+  hover.setAttribute("r", 4);
+  hover.setAttribute("class", "spark-dot");
+  hover.style.display = "none";
+  svg.appendChild(hover);
+
+  const hit = document.createElementNS(ns, "rect");
+  hit.setAttribute("width", width);
+  hit.setAttribute("height", height);
+  hit.setAttribute("fill", "transparent");
+  svg.appendChild(hit);
+
+  const wrap = svg.parentElement;
+  wrap.onmousemove = (evt) => {
     const rect = svg.getBoundingClientRect();
-    const mx = ((evt.clientX - rect.left) / rect.width) * w;
+    const mx = ((evt.clientX - rect.left) / rect.width) * width;
     let closest = xy[0];
-    let bestDist = Infinity;
-    for (const pt of xy) {
-      const d = Math.abs(pt[0] - mx);
-      if (d < bestDist) { bestDist = d; closest = pt; }
+    let best = Infinity;
+    for (const point of xy) {
+      const distance = Math.abs(point[0] - mx);
+      if (distance < best) { best = distance; closest = point; }
     }
     crosshair.setAttribute("x1", closest[0]);
     crosshair.setAttribute("x2", closest[0]);
     crosshair.style.display = "block";
+    hover.setAttribute("cx", closest[0]);
+    hover.setAttribute("cy", closest[1]);
+    hover.style.display = "block";
     tooltip.style.display = "block";
-    tooltip.style.left = `${closest[0]}px`;
-    tooltip.style.top = `${closest[1] - 28}px`;
-    tooltip.textContent = `${fmtValue(closest[2][valueKey])} · ${fmtTime(closest[2].ts)}`;
+    tooltip.style.left = `${(closest[0] / width) * 100}%`;
+    tooltip.style.top = `${closest[1] - 32}px`;
+    tooltip.textContent = `${format(closest[2][key])} · ${fmtTime(closest[2].ts)}`;
   };
-  svg.parentElement.onmouseleave = () => {
+  wrap.onmouseleave = () => {
     crosshair.style.display = "none";
+    hover.style.display = "none";
     tooltip.style.display = "none";
   };
 }
 
-function ensureChartCard(chain, key, title) {
-  const id = `chart-${chain}-${key}`;
+const MAX_PANELS_PER_SOURCE = 6;
+
+function chartGroup(source) {
+  const id = `group-${source.id}`;
+  let group = document.getElementById(id);
+  if (group) return group;
+  group = el("div", "chart-group");
+  group.id = id;
+  const heading = el("h3");
+  heading.appendChild(el("span", `dot ${source.verdict}`));
+  heading.appendChild(el("span", null, source.name || source.id));
+  group.appendChild(heading);
+  group.appendChild(el("div", "group-sub", source.id));
+  group.appendChild(el("div", "charts"));
+  document.getElementById("charts").appendChild(group);
+  return group;
+}
+
+function chartCard(group, sourceId, key, title) {
+  const id = `chart-${sourceId}-${key}`;
   let card = document.getElementById(id);
   if (card) return card;
-  card = document.createElement("div");
-  card.className = "chart-card";
+  card = el("div", "chart-card");
   card.id = id;
-  card.innerHTML = `
-    <div class="chart-title">${title}</div>
-    <div class="chart-sub">${chain[0].toUpperCase() + chain.slice(1)}</div>
-    <div class="chart-wrap">
-      <svg class="spark"></svg>
-      <div class="spark-tooltip"></div>
-    </div>
-  `;
-  document.getElementById("charts").appendChild(card);
+  card.appendChild(el("div", "chart-title", title));
+  card.appendChild(el("div", "chart-latest", "—"));
+  const wrap = el("div", "chart-wrap");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "spark");
+  wrap.appendChild(svg);
+  wrap.appendChild(el("div", "spark-tooltip"));
+  card.appendChild(wrap);
+  group.querySelector(".charts").appendChild(card);
   return card;
 }
 
-async function refreshCharts(chains) {
-  for (const chain of chains) {
-    const rows = await fetchJSON(`/api/timeseries/${chain}?limit=200`);
-    const latencyCard = ensureChartCard(chain, "latency", "Latency (ms)");
-    drawSparkline(
-      latencyCard.querySelector("svg"),
-      latencyCard.querySelector(".spark-tooltip"),
-      rows, "latency_ms", v => `${v.toFixed(0)}ms`
-    );
-    const volumeCard = ensureChartCard(chain, "transfers", "USDC transfer activity / poll");
-    drawSparkline(
-      volumeCard.querySelector("svg"),
-      volumeCard.querySelector(".spark-tooltip"),
-      rows, "transfer_count", v => `${v}`
-    );
+function hasData(rows, key) {
+  return rows.some((r) => r[key] !== null && r[key] !== undefined);
+}
+
+async function renderCharts(sources) {
+  const container = document.getElementById("charts");
+  if (container.querySelector(".empty-state")) container.replaceChildren();
+
+  let drewAnything = false;
+  for (const source of sources) {
+    const [rows, contract] = await Promise.all([
+      fetchJSON(`/api/series/${encodeURIComponent(source.id)}?limit=200`),
+      getContract(source.id),
+    ]);
+
+    // One measure per chart: two scales on one axis is the fastest way to make
+    // a chart say something that is not true. Timestamp metrics are epochs -
+    // plotting one draws a straight rising line for every feed that is working,
+    // which is not information.
+    const candidates = [
+      { key: "latency_ms", title: "Response time", fmt: (v) => `${Math.round(v)} ms` },
+      ...contract.metrics
+        .filter((m) => !TIMESTAMP_FORMATS.has(m.format))
+        .map((m) => ({ key: m.name, title: m.name, fmt: fmtNumber })),
+    ];
+
+    // A source that has never returned anything gets no charts. A grid of
+    // "collecting..." placeholders buries the sources that do have a story.
+    const panels = candidates.filter((p) => hasData(rows, p.key)).slice(0, MAX_PANELS_PER_SOURCE);
+    const existing = document.getElementById(`group-${source.id}`);
+    if (!panels.length) {
+      if (existing) existing.remove();
+      continue;
+    }
+
+    drewAnything = true;
+    const group = chartGroup(source);
+    group.querySelector("h3 .dot").className = `dot ${source.verdict}`;
+
+    panels.forEach((panel) => {
+      const card = chartCard(group, source.id, panel.key, panel.title);
+      const latest = [...rows].reverse().find((r) => r[panel.key] !== null && r[panel.key] !== undefined);
+      card.querySelector(".chart-latest").textContent = latest ? panel.fmt(latest[panel.key]) : "—";
+      drawSparkline(
+        card.querySelector("svg"), card.querySelector(".spark-tooltip"),
+        rows, panel.key, panel.fmt,
+      );
+    });
+  }
+
+  if (!drewAnything && !container.children.length) {
+    container.appendChild(el("div", "empty-state",
+      "No source has returned data yet — nothing to chart."));
   }
 }
 
-async function refreshAll() {
+// --- incidents ---------------------------------------------------------------
+
+function renderIncidents(rows) {
+  const body = document.getElementById("incidents-body");
+  body.replaceChildren();
+  if (!rows.length) {
+    const tr = el("tr");
+    const td = el("td", "empty-state", "Nothing flagged — every assertion on every source is passing.");
+    td.setAttribute("colspan", "5");
+    tr.appendChild(td);
+    body.appendChild(tr);
+    return;
+  }
+  rows.forEach((row) => {
+    const tr = el("tr");
+    tr.appendChild(el("td", null, fmtTime(row.ts)));
+    tr.appendChild(el("td", null, row.source_id));
+    tr.appendChild(el("td", null, row.assertion_id));
+    const level = el("td");
+    level.appendChild(el("span", `pill ${row.severity}`, row.severity.toUpperCase()));
+    tr.appendChild(level);
+    const detail = el("td");
+    const message = el("div", "clamp", row.message);
+    message.title = row.message;
+    detail.appendChild(message);
+    const rule = el("span", "rule-text clamp", row.rule);
+    rule.title = row.rule;
+    detail.appendChild(rule);
+    tr.appendChild(detail);
+    body.appendChild(tr);
+  });
+}
+
+// --- refresh loop ------------------------------------------------------------
+
+async function refresh() {
   try {
-    const [health, incidents] = await Promise.all([
-      fetchJSON("/api/health"),
+    const [sources, incidents] = await Promise.all([
+      fetchJSON("/api/sources"),
       fetchJSON("/api/incidents?limit=100"),
     ]);
-    renderHealth(health);
+    renderSources(sources);
     renderIncidents(incidents);
-    await refreshCharts(Object.keys(health).sort());
+    await renderCharts(sources);
+
+    if (tick % VERIFY_EVERY === 0) {
+      renderLedger(await fetchJSON("/api/ledger/verify"));
+    }
+    tick += 1;
   } catch (e) {
     console.error("refresh failed", e);
   }
 }
 
-refreshAll();
-setInterval(refreshAll, 5000);
+refresh();
+setInterval(refresh, REFRESH_MS);
 </script>
 </body>
 </html>

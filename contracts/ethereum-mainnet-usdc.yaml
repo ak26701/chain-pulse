@@ -1,0 +1,118 @@
+apiVersion: interlock/v1
+id: ethereum-mainnet-usdc
+name: Ethereum mainnet block feed and USDC transfers
+vendor: publicnode.com
+owner: settlement-platform
+tier: critical
+description: >
+  The block header and USDC Transfer activity that settlement reconciliation
+  reads. A stalled node, a reorg, or a silently changed response shape all
+  look identical to a healthy feed unless something is asserting otherwise.
+
+source:
+  type: native:ethereum
+
+poll:
+  interval_sec: 15
+
+# Schema drift is watched on the vendor's own block object, not on the wrapper
+# this collector assembles around it. Snapshotting the wrapper would report our
+# own refactors as vendor changes.
+schema_scope: $.block
+
+metrics:
+  block_number:
+    path: $.block.number
+    format: hex_int
+  block_timestamp:
+    path: $.block.timestamp
+    format: hex_int
+  gas_used:
+    path: $.block.gasUsed
+    format: hex_int
+  tx_count:
+    path: $.block.transactions
+    format: count
+  usdc_transfer_count:
+    path: $.usdc.transfer_count
+  usdc_transfer_volume:
+    path: $.usdc.transfer_volume
+
+assertions:
+  - id: reachable
+    type: availability
+    description: The RPC endpoint answered at all.
+
+  - id: response_time
+    type: latency
+    warn_ms: 2000
+    crit_ms: 6000
+    rel_warn_mult: 3.0
+    rel_crit_mult: 6.0
+    window: 20
+    min_samples: 5
+
+  - id: block_fields_present
+    type: required_fields
+    # JSON-RPC serves quantities as hex strings; a node that switched to
+    # numbers would break every consumer that calls int(x, 16) on them, with
+    # every field still present and the response still valid JSON.
+    fields:
+      number: str
+      timestamp: str
+      gasUsed: str
+      gasLimit: str
+      transactions: list
+    severity: crit
+    description: The five header fields downstream reconciliation actually reads.
+
+  - id: block_shape_stable
+    type: schema_drift
+    on_removed: crit
+    on_type_change: crit
+    on_added: warn
+
+  - id: chain_tip_fresh
+    type: freshness
+    metric: block_timestamp
+    warn_sec: 60
+    crit_sec: 180
+    description: >
+      Blocks land about every 12s. Sixty seconds of silence is a node falling
+      behind; three minutes is a node serving history as if it were the tip.
+
+  - id: no_reorg
+    type: monotonic
+    metric: block_number
+    allow_equal: true
+    severity: crit
+    description: >
+      A block height that goes backwards is a reorg or a node rolling back.
+      Either way, anything settled against the higher block needs revisiting.
+
+  - id: gas_used_sane
+    type: range
+    metric: gas_used
+    min: 0
+    max: 45000000
+    severity: crit
+    description: >
+      A hard sanity bound, not a tuned threshold. Gas used above the block gas
+      limit is arithmetically impossible and means the field is not what we
+      think it is.
+
+  - id: usdc_activity_normal
+    type: zscore
+    metric: usdc_transfer_count
+    window: 20
+    min_samples: 5
+    warn_z: 2.5
+    crit_z: 4.0
+
+gate:
+  policy: block_on_crit
+  stale_after_sec: 120
+  on_stale: block
+  # Latency and volume anomalies are worth waking someone for but are not
+  # grounds to stop settlement. These four are.
+  assertions: [reachable, block_fields_present, block_shape_stable, chain_tip_fresh, no_reorg]

@@ -1,98 +1,82 @@
-"""Ethereum collector: latest block metadata + USDC Transfer events via a public JSON-RPC endpoint.
+"""Ethereum mainnet collector.
 
-No API key required (uses ethereum-rpc.publicnode.com). Each poll fetches the
-latest block (number, timestamp, gas used, tx count) and USDC Transfer logs
-emitted since the previous poll's block.
+Two calls per observation against a public JSON-RPC endpoint (no API key):
+the latest block header, and the USDC Transfer logs emitted since the block
+this collector last saw. The log query is why this is native rather than a
+YAML contract - the `fromBlock` argument depends on cursor state carried
+between polls, which a declarative source cannot express.
 """
 
-import time
-
-import requests
+import logging
 
 import config
-from collectors.base import PollResult, schema_snapshot
+from collectors.base import JsonRpcClient, RawResult, timed
 
-USDC_DECIMALS = 6
+log = logging.getLogger("interlock.collectors.ethereum")
 
 
 class EthereumCollector:
-    chain = "ethereum"
+    name = "ethereum"
 
-    def __init__(self, rpc_url=None, usdc_address=None, transfer_topic=None):
-        self.rpc_url = rpc_url or config.ETH_RPC_URL
-        self.usdc_address = usdc_address or config.USDC_ETH_ADDRESS
-        self.transfer_topic = transfer_topic or config.USDC_ETH_TRANSFER_TOPIC
-        self._session = requests.Session()
+    def __init__(self, contract=None, rpc_url=None, session=None):
+        source = (contract.source if contract else {}) or {}
+        self.rpc = JsonRpcClient(
+            rpc_url or source.get("url") or config.ETH_RPC_URL,
+            timeout_sec=float(source.get("timeout_sec", config.HTTP_TIMEOUT_SEC)),
+            session=session,
+        )
+        self.usdc_address = source.get("usdc_address", config.USDC_ETH_ADDRESS)
+        self.transfer_topic = source.get("transfer_topic", config.USDC_ETH_TRANSFER_TOPIC)
         self._last_block_number = None
 
-    def _rpc(self, method: str, params: list):
-        payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        resp = self._session.post(self.rpc_url, json=payload, timeout=config.HTTP_TIMEOUT_SEC)
-        resp.raise_for_status()
-        body = resp.json()
-        if "error" in body:
-            raise RuntimeError(f"{method} RPC error: {body['error']}")
-        return body["result"]
+    def fetch(self) -> RawResult:
+        with timed() as clock:
+            try:
+                block = self.rpc.call("eth_getBlockByNumber", ["latest", False])
+                if block is None:
+                    raise RuntimeError("eth_getBlockByNumber returned a null block")
+            except Exception as e:
+                return RawResult(
+                    success=False, error=f"{type(e).__name__}: {e}", latency_ms=clock.elapsed_ms()
+                )
 
-    def poll(self) -> PollResult:
-        start = time.time()
-        try:
-            block = self._rpc("eth_getBlockByNumber", ["latest", False])
-            if block is None:
-                raise RuntimeError("eth_getBlockByNumber returned null result")
-        except Exception as e:
-            return PollResult(
-                chain=self.chain,
-                ts=time.time(),
-                success=False,
-                error=str(e),
-                latency_ms=(time.time() - start) * 1000,
+            block_number = int(block["number"], 16)
+            from_block = (
+                min(self._last_block_number + 1, block_number)
+                if self._last_block_number is not None
+                else max(block_number - config.ETH_COLD_START_BLOCKS, 0)
             )
 
-        block_number = int(block["number"], 16)
-        block_timestamp = int(block["timestamp"], 16)
-        tx_count = len(block.get("transactions", []))
-        gas_used = int(block["gasUsed"], 16)
-
-        if self._last_block_number is not None:
-            from_block_num = min(self._last_block_number + 1, block_number)
-        else:
-            from_block_num = max(block_number - 5, 0)
-
-        transfer_count = None
-        transfer_volume = None
-        try:
-            logs = self._rpc(
-                "eth_getLogs",
-                [
-                    {
-                        "fromBlock": hex(from_block_num),
-                        "toBlock": block["number"],
-                        "address": self.usdc_address,
-                        "topics": [self.transfer_topic],
-                    }
-                ],
-            )
-            transfer_count = len(logs)
-            transfer_volume = sum(
-                int(log["data"], 16) for log in logs if log.get("data") and log["data"] != "0x"
-            ) / (10 ** USDC_DECIMALS)
-        except Exception:
-            # A getLogs hiccup shouldn't fail the whole poll; block metadata still stands.
-            pass
+            usdc = {
+                "transfer_count": None,
+                "transfer_volume": None,
+                "from_block": from_block,
+                "to_block": block_number,
+            }
+            try:
+                logs = self.rpc.call("eth_getLogs", [{
+                    "fromBlock": hex(from_block),
+                    "toBlock": block["number"],
+                    "address": self.usdc_address,
+                    "topics": [self.transfer_topic],
+                }])
+                usdc["transfer_count"] = len(logs)
+                usdc["transfer_volume"] = sum(
+                    int(entry["data"], 16)
+                    for entry in logs
+                    if entry.get("data") and entry["data"] != "0x"
+                ) / (10 ** config.USDC_ETH_DECIMALS)
+            except Exception as e:
+                # The block header is the primary signal and it succeeded. A
+                # getLogs hiccup leaves the transfer metrics null, which the
+                # contract's assertions report as missing rather than as zero -
+                # recording it as zero would be a fabricated data point, and
+                # would drag the rolling baseline down with it.
+                log.warning("[ethereum] getLogs failed, transfer metrics unavailable: %s", e)
 
         self._last_block_number = block_number
-
-        return PollResult(
-            chain=self.chain,
-            ts=time.time(),
+        return RawResult(
             success=True,
-            latency_ms=(time.time() - start) * 1000,
-            block_number=block_number,
-            block_timestamp=block_timestamp,
-            tx_count=tx_count,
-            fee_metric=float(gas_used),
-            transfer_count=transfer_count,
-            transfer_volume=transfer_volume,
-            schema_json=schema_snapshot(block),
+            document={"block": block, "usdc": usdc},
+            latency_ms=clock.ms,
         )

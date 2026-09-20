@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 store/*.db
 store/*.db-wal
 store/*.db-shm
